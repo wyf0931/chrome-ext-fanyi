@@ -35,6 +35,7 @@ async function buildExtension() {
         input: {
           popup: resolve(rootDir, 'popup.html'),
           sidepanel: resolve(rootDir, 'sidepanel.html'),
+          offscreen: resolve(rootDir, 'offscreen.html'),
           background: resolve(rootDir, 'src/background/index.ts'),
         },
         output: {

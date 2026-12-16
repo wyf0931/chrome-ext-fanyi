@@ -123,7 +123,54 @@ function mountPopover(payload: PopoverTriggerPayload): void {
   );
 }
 
-function triggerInPage(capability: CapabilityId | 'auto', explicitText?: string): void {
+function extractMainPageText(maxChars = 9000): string {
+  const root =
+    document.querySelector('article') ??
+    document.querySelector('main') ??
+    document.querySelector('[role="main"]') ??
+    document.body;
+
+  if (!root) return '';
+
+  const clone = root.cloneNode(true) as HTMLElement;
+  clone
+    .querySelectorAll('script, style, noscript, nav, footer, aside, iframe, svg, button')
+    .forEach((el) => el.remove());
+
+  const raw = (clone.innerText || clone.textContent || '')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+
+  if (raw.length <= maxChars) return raw;
+  return `${raw.slice(0, maxChars)}\n…`;
+}
+
+function triggerInPage(
+  capability: CapabilityId | 'auto',
+  explicitText?: string,
+  source: 'selection' | 'page' = 'selection',
+): void {
+  if (source === 'page') {
+    const pageText = extractMainPageText();
+    if (!pageText) return;
+    mountPopover({
+      text: pageText,
+      capability,
+      pageTitle: document.title,
+      pageUrl: window.location.href,
+      anchorRect: {
+        left: Math.max(16, window.innerWidth - 420),
+        top: 20,
+        right: Math.max(16, window.innerWidth - 420),
+        bottom: 20,
+        width: 0,
+        height: 0,
+      },
+    });
+    return;
+  }
+
   const snapshot = getSelectionSnapshot(explicitText);
   if (!snapshot.text) return;
 
@@ -140,7 +187,7 @@ function triggerInPage(capability: CapabilityId | 'auto', explicitText?: string)
 // Listen for Context Menu & Keyboard Shortcut triggers from Background Service Worker
 chrome.runtime.onMessage.addListener((msg: ContentTriggerMessage, _sender, sendResponse) => {
   if (msg?.type === 'GLOSS_TRIGGER') {
-    triggerInPage(msg.capability, msg.text);
+    triggerInPage(msg.capability, msg.text, msg.source ?? 'selection');
     sendResponse({ ok: true });
     return false;
   }

@@ -79,24 +79,42 @@ export const SidePanelApp: React.FC = () => {
     void listVocab().then(setVocab);
     void loadDiagnostics(false);
 
-    // Pick up any restricted-page fallback task handed off by Context Menu
-    void consumePendingSidePanelTask().then((task) => {
-      if (!task?.text) return;
-      setTab('workbench');
-      setInput(task.text);
-      setSubmittedText(task.text);
-      const nextMode: WorkbenchMode =
-        task.capability === 'summarize' || task.capability === 'outline'
-          ? task.capability
-          : 'translate';
-      setMode(nextMode);
-      execute({
-        text: task.text,
-        capability: task.capability,
-        contextSentence: task.contextSentence,
-        pageTitle: task.pageTitle,
+    const applyPendingTask = () => {
+      void consumePendingSidePanelTask().then((task) => {
+        if (!task?.text) return;
+        setTab('workbench');
+        setInput(task.text);
+        setSubmittedText(task.text);
+        const nextMode: WorkbenchMode =
+          task.capability === 'summarize' || task.capability === 'outline'
+            ? task.capability
+            : 'translate';
+        setMode(nextMode);
+        execute({
+          text: task.text,
+          capability: task.capability,
+          contextSentence: task.contextSentence,
+          pageTitle: task.pageTitle,
+        });
       });
-    });
+    };
+
+    // Pick up any restricted-page fallback task handed off by Context Menu
+    applyPendingTask();
+
+    const handleStorageChange = (
+      changes: Record<string, chrome.storage.StorageChange>,
+      area: string,
+    ) => {
+      if (area === 'local' && changes.gloss_pending_sidepanel_v1?.newValue) {
+        applyPendingTask();
+      }
+    };
+
+    chrome.storage?.onChanged?.addListener(handleStorageChange);
+    return () => {
+      chrome.storage?.onChanged?.removeListener(handleStorageChange);
+    };
   }, [execute, loadDiagnostics]);
 
   const runAction = useCallback(

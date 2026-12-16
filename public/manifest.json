@@ -9,7 +9,8 @@
     "storage",
     "activeTab",
     "tts",
-    "sidePanel"
+    "sidePanel",
+    "offscreen"
   ],
   "icons": {
     "16": "icons/icon-16.png",

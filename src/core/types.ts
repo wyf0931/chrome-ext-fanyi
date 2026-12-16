@@ -146,4 +146,5 @@ export interface ContentTriggerMessage {
   type: 'GLOSS_TRIGGER';
   capability: CapabilityId | 'auto';
   text?: string;
+  source?: 'selection' | 'page';
 }
