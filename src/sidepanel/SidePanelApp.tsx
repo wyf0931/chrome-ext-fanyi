@@ -561,11 +561,20 @@ export const SidePanelApp: React.FC = () => {
                   className="flex items-center justify-between px-3 py-2.5"
                   style={{ borderColor: 'var(--gloss-border)' }}
                 >
-                  <div>
+                  <div className="min-w-0 pr-2">
                     <div className="text-[12.5px] font-medium">{api.label}</div>
                     <div className="text-[11.5px]" style={{ color: 'var(--gloss-ink-muted)' }}>
                       {api.role}
                     </div>
+                    {(api.rawStatus || api.errorDetail) && (
+                      <div
+                        className="gloss-mono mt-0.5 truncate text-[10.5px]"
+                        style={{ color: 'var(--gloss-ink-muted)' }}
+                        title={api.errorDetail || api.rawStatus}
+                      >
+                        {api.errorDetail ? `error: ${api.errorDetail}` : `raw: ${api.rawStatus}`}
+                      </div>
+                    )}
                   </div>
                   <StatusPill status={api.status} />
                 </div>

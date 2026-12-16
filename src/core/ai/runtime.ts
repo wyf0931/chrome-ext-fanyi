@@ -98,26 +98,73 @@ function resolveSummarizerAPI(): SummarizerApiResolution | null {
   return null;
 }
 
+interface ProbeOutcome {
+  status: NormalizedAPIStatus;
+  rawStatus?: string;
+  errorDetail?: string;
+  matchedOptions?: LanguageModelCreateOptions;
+}
+
 async function probeGenericAPI(
   api: GenericBuiltInAIStatic | undefined,
   options?: Record<string, unknown>,
-): Promise<{ status: NormalizedAPIStatus; rawStatus?: string }> {
+): Promise<ProbeOutcome> {
   if (!api) return { status: 'unsupported' };
   try {
     if (typeof api.availability === 'function') {
       const raw: ChromeAIAvailability = options
         ? await api.availability(options)
         : await api.availability();
-      return { status: normalizeAvailability(raw), rawStatus: raw };
+      return { status: normalizeAvailability(raw), rawStatus: String(raw) };
     }
     if (typeof api.capabilities === 'function') {
       const caps = await api.capabilities();
-      return { status: normalizeAvailability(caps.available), rawStatus: caps.available };
+      return { status: normalizeAvailability(caps.available), rawStatus: String(caps.available) };
     }
     return { status: 'unsupported' };
-  } catch {
-    return { status: 'unavailable' };
+  } catch (err) {
+    return {
+      status: 'unavailable',
+      errorDetail: err instanceof Error ? `${err.name}: ${err.message}` : String(err),
+    };
   }
+}
+
+/**
+ * Adaptive Prompt API probe for Chrome 138–159+:
+ * Some Chrome builds/locales (e.g. zh-CN browser UI) return 'unavailable' when
+ * LanguageModel.availability() is called with no options, yet return 'available' or
+ * 'downloadable' when expectedOutputs is explicitly declared as 'en'.
+ * (Gemini Nano v3 still understands and outputs fluent Chinese even when created with 'en'.)
+ */
+async function probePromptAPIAdaptive(api: LanguageModelStatic): Promise<ProbeOutcome> {
+  const candidates: Array<LanguageModelCreateOptions | undefined> = [
+    undefined,
+    { expectedOutputs: [{ type: 'text', languages: ['en'] }] },
+    {
+      expectedInputs: [{ type: 'text', languages: ['en'] }],
+      expectedOutputs: [{ type: 'text', languages: ['en'] }],
+    },
+  ];
+
+  let lastOutcome: ProbeOutcome = { status: 'unavailable' };
+
+  for (const candidate of candidates) {
+    const outcome = await probeGenericAPI(
+      api,
+      candidate as unknown as Record<string, unknown> | undefined,
+    );
+    if (
+      outcome.status === 'available' ||
+      outcome.status === 'downloadable' ||
+      outcome.status === 'downloading'
+    ) {
+      return { ...outcome, matchedOptions: candidate };
+    }
+    lastOutcome = outcome;
+  }
+
+  return lastOutcome;
 }
 
 interface PoolEntry {
@@ -129,6 +176,7 @@ const MAX_POOLED_BASE_SESSIONS = 4;
 
 /**
  * Central Chrome Built-in AI runtime with:
+ * - Adaptive Prompt API availability probe across Chrome 138–159+
  * - Pre-warmed LanguageModel base-session pool using native session.clone()
  * - Native Chrome Summarizer API adapter with graceful Gemini Nano fallback
  * - Full Chrome Built-in AI capability probe for future extensibility
@@ -150,7 +198,7 @@ export class ChromeAIRuntime {
     const summarizerApi = resolveSummarizerAPI();
 
     const [lm, sum, writer, rewriter, proofreader, detector] = await Promise.all([
-      probeGenericAPI(promptApi?.api),
+      promptApi ? probePromptAPIAdaptive(promptApi.api) : Promise.resolve<ProbeOutcome>({ status: 'unsupported' }),
       probeGenericAPI(summarizerApi?.api, { type: 'key-points', format: 'markdown', length: 'medium' }),
       probeGenericAPI(globalThis.Writer ?? globalThis.ai?.writer),
       probeGenericAPI(globalThis.Rewriter ?? globalThis.ai?.rewriter),
@@ -165,6 +213,7 @@ export class ChromeAIRuntime {
         role: '自然翻译 · 语境查词 · 结构大纲',
         status: lm.status,
         rawStatus: lm.rawStatus,
+        errorDetail: lm.errorDetail,
         usedInV1: true,
       },
       {
@@ -173,6 +222,7 @@ export class ChromeAIRuntime {
         role: '网页要点提炼 · TL;DR 摘要',
         status: sum.status,
         rawStatus: sum.rawStatus,
+        errorDetail: sum.errorDetail,
         usedInV1: true,
       },
       {
@@ -181,6 +231,7 @@ export class ChromeAIRuntime {
         role: '扩展预留：语气改写与润色',
         status: rewriter.status,
         rawStatus: rewriter.rawStatus,
+        errorDetail: rewriter.errorDetail,
         usedInV1: false,
       },
       {
@@ -189,6 +240,7 @@ export class ChromeAIRuntime {
         role: '扩展预留：草稿生成与扩写',
         status: writer.status,
         rawStatus: writer.rawStatus,
+        errorDetail: writer.errorDetail,
         usedInV1: false,
       },
       {
@@ -197,6 +249,7 @@ export class ChromeAIRuntime {
         role: '扩展预留：语法与拼写校对',
         status: proofreader.status,
         rawStatus: proofreader.rawStatus,
+        errorDetail: proofreader.errorDetail,
         usedInV1: false,
       },
       {
@@ -205,6 +258,7 @@ export class ChromeAIRuntime {
         role: '扩展预留：多语种高精度识别',
         status: detector.status,
         rawStatus: detector.rawStatus,
+        errorDetail: detector.errorDetail,
         usedInV1: false,
       },
     ];
@@ -220,8 +274,8 @@ export class ChromeAIRuntime {
     if (!resolved) {
       throw new LocalAIError(
         'UNAVAILABLE',
-        '当前 Chrome 未暴露内置 LanguageModel（Prompt API）。',
-        '请确认 Chrome 版本 >= 138，并在 chrome://flags 中开启 #prompt-api-for-gemini-nano 与 #optimization-guide-on-device-model。',
+        '当前 Chrome 上下文未暴露内置 LanguageModel（Prompt API）。',
+        '请在 chrome://flags 确认 #prompt-api（或 #prompt-api-for-gemini-nano）已设为 Enabled 并重启 Chrome。',
       );
     }
 
@@ -238,38 +292,56 @@ export class ChromeAIRuntime {
     }
 
     const creationPromise = (async () => {
-      const availability = await probeGenericAPI(resolved.api);
+      const availability = await probePromptAPIAdaptive(resolved.api);
+
       if (availability.status === 'unavailable' || availability.status === 'unsupported') {
+        const detail = availability.errorDetail
+          ? `（底层错误：${availability.errorDetail}）`
+          : availability.rawStatus
+            ? `（Chrome 返回状态：${availability.rawStatus}）`
+            : '';
         throw new LocalAIError(
           'UNAVAILABLE',
-          '本地 Gemini Nano 模型当前不可用。',
-          '请在 chrome://on-device-internals 检查模型状态，或确认 chrome://flags/#prompt-api-for-gemini-nano 已设为 Enabled。',
-        );
-      }
-      if (availability.status === 'downloadable' || availability.status === 'downloading') {
-        throw new LocalAIError(
-          'DOWNLOAD_REQUIRED',
-          '本地 Gemini Nano 正在下载或尚未完成初始化。',
-          '请打开 chrome://components 检查 "Optimization Guide On Device Model"，或在弹窗中点击触发初始化。',
+          `本地 Gemini Nano 模型当前不可用${detail}`,
+          '常见原因：① 磁盘剩余空间低于 22 GB（Chrome 会暂停本地模型）；② chrome://flags/#prompt-api 设为 Disabled（应为 Enabled）或未开启 #optimization-guide-on-device-model (Enabled BypassPerfRequirement)；③ 请打开 chrome://on-device-internals 查看 Event Logs 中的具体拒绝原因。',
         );
       }
 
-      const createOptions: LanguageModelCreateOptions = resolved.isLegacy
+      // Note: If status is 'downloadable' or 'downloading', proceed directly to create()
+      // because user clicked an action button in Popup/SidePanel, satisfying Chrome's UserActivation.
+      const baseOpts: LanguageModelCreateOptions = resolved.isLegacy
         ? {
             systemPrompt,
             temperature,
             topK,
           }
         : {
+            ...(availability.matchedOptions ?? {}),
             initialPrompts: [{ role: 'system', content: systemPrompt }],
             temperature,
             topK,
           };
 
-      const session = await resolved.api.create(createOptions);
-      this.evictIfNeeded();
-      this.basePool.set(profileKey, { session, lastUsedAt: Date.now() });
-      return session;
+      try {
+        const session = await resolved.api.create(baseOpts);
+        this.evictIfNeeded();
+        this.basePool.set(profileKey, { session, lastUsedAt: Date.now() });
+        return session;
+      } catch (err) {
+        const rawErr = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+        if (rawErr.includes('NotAllowedError')) {
+          throw new LocalAIError(
+            'DOWNLOAD_REQUIRED',
+            `需要用户点击激活本地模型（${rawErr}）`,
+            '请先点击插件图标打开弹窗并点击「翻译」按钮完成首次激活，之后网页右键浮窗即可直接调用。',
+          );
+        }
+        throw new LocalAIError(
+          'RUNTIME_ERROR',
+          `创建本地 Gemini Nano 会话失败：${rawErr}`,
+          '请打开 chrome://on-device-internals 检查模型状态与磁盘剩余空间（需 >= 22 GB 或开启 BypassPerfRequirement）。',
+        );
+      }
     })();
 
     this.inflightCreations.set(profileKey, creationPromise);
@@ -332,7 +404,6 @@ export class ChromeAIRuntime {
     try {
       workingSession = await baseSession.clone({ signal: params.signal });
     } catch {
-      // Base session may have been invalidated by browser memory pressure — recreate cleanly
       this.invalidateProfile(params.profileKey);
       const fresh = await this.getOrCreateBaseSession(
         params.profileKey,
@@ -370,7 +441,6 @@ export class ChromeAIRuntime {
         if (params.signal?.aborted || (err instanceof LocalAIError && err.code === 'ABORTED')) {
           throw new LocalAIError('ABORTED', '请求已取消');
         }
-        // If structured responseConstraint isn't supported in this Chrome build, retry smoothly without it
         if (params.responseConstraint) {
           return await runStream(false);
         }
@@ -378,14 +448,14 @@ export class ChromeAIRuntime {
       }
     } catch (err) {
       if (err instanceof LocalAIError) throw err;
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
       if (params.signal?.aborted || msg.toLowerCase().includes('abort')) {
         throw new LocalAIError('ABORTED', '请求已取消');
       }
       throw new LocalAIError(
         'RUNTIME_ERROR',
         `本地模型执行失败：${msg}`,
-        '可打开侧边栏的「本地 AI 诊断」检查模型运行状态。',
+        '可打开侧边栏的「诊断与设置」检查模型运行状态。',
       );
     } finally {
       try {
@@ -418,35 +488,39 @@ export class ChromeAIRuntime {
     };
 
     const probe = await probeGenericAPI(resolved.api, options as unknown as Record<string, unknown>);
-    if (probe.status !== 'available') {
+    if (probe.status !== 'available' && probe.status !== 'downloadable') {
       return null;
     }
 
-    const summarizer = await resolved.api.create({
-      ...options,
-      signal: params.signal,
-    });
-
     try {
-      const stream = summarizer.summarizeStreaming(params.text, {
-        context: params.context,
+      const summarizer = await resolved.api.create({
+        ...options,
         signal: params.signal,
       });
-      let accumulated = '';
-      for await (const chunk of stream) {
-        if (params.signal?.aborted) {
-          throw new LocalAIError('ABORTED', '请求已取消');
-        }
-        accumulated = mergeStreamChunk(accumulated, chunk, resolved.isLegacy);
-        params.onChunk(accumulated);
-      }
-      return accumulated.trim();
-    } finally {
+
       try {
-        summarizer.destroy();
-      } catch {
-        // Ignore cleanup error
+        const stream = summarizer.summarizeStreaming(params.text, {
+          context: params.context,
+          signal: params.signal,
+        });
+        let accumulated = '';
+        for await (const chunk of stream) {
+          if (params.signal?.aborted) {
+            throw new LocalAIError('ABORTED', '请求已取消');
+          }
+          accumulated = mergeStreamChunk(accumulated, chunk, resolved.isLegacy);
+          params.onChunk(accumulated);
+        }
+        return accumulated.trim();
+      } finally {
+        try {
+          summarizer.destroy();
+        } catch {
+          // Ignore cleanup error
+        }
       }
+    } catch {
+      return null;
     }
   }
 

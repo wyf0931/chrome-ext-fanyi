@@ -92,6 +92,7 @@ export interface BuiltInAPIProbe {
   role: string;
   status: NormalizedAPIStatus;
   rawStatus?: string;
+  errorDetail?: string;
   usedInV1: boolean;
 }
 
