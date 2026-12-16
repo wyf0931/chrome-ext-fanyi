@@ -1,0 +1,188 @@
+@import "tailwindcss";
+
+@theme {
+  /* Pin spacing & radii to px so Shadow DOM popovers are 100% immune to host-page html font-size hacks */
+  --spacing: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+}
+
+/*
+ * Gloss Design System — Crisp Paper & Obsidian Slate
+ * Grounded in editorial typography & macOS native instrument restraint.
+ * Scoped to both :root (extension pages) and :host (Shadow DOM webpage popover).
+ */
+:root,
+:host {
+  font-size: 14px;
+  --gloss-bg: #ffffff;
+  --gloss-bg-subtle: #f6f7f9;
+  --gloss-bg-hover: #eef0f4;
+  --gloss-border: #e6e8ee;
+  --gloss-border-strong: #d5d9e2;
+  --gloss-ink: #111318;
+  --gloss-ink-secondary: #5c6470;
+  --gloss-ink-muted: #8c94a3;
+  --gloss-accent: #1b5bff;
+  --gloss-accent-soft: #edf3ff;
+  --gloss-accent-ink: #1344c4;
+  --gloss-ready: #0e8a5f;
+  --gloss-warn: #c4760b;
+  --gloss-danger: #c83232;
+  --gloss-shadow: 0 18px 48px -12px rgba(17, 19, 24, 0.16), 0 4px 14px -2px rgba(17, 19, 24, 0.06);
+  --gloss-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --gloss-font-serif: "New York", "Georgia", "Songti SC", "Noto Serif SC", serif;
+  --gloss-font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"],
+  :host([data-theme="system"]),
+  .gloss-theme-system {
+    --gloss-bg: #14161a;
+    --gloss-bg-subtle: #1c1f26;
+    --gloss-bg-hover: #252933;
+    --gloss-border: #2a2e38;
+    --gloss-border-strong: #393f4d;
+    --gloss-ink: #f2f4f8;
+    --gloss-ink-secondary: #9ba3b0;
+    --gloss-ink-muted: #68707e;
+    --gloss-accent: #5c8dff;
+    --gloss-accent-soft: rgba(92, 141, 255, 0.14);
+    --gloss-accent-ink: #94b5ff;
+    --gloss-ready: #34c78a;
+    --gloss-warn: #f0ad4e;
+    --gloss-danger: #ef6464;
+    --gloss-shadow: 0 22px 54px -12px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.06);
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"],
+:host([data-theme="dark"]),
+.gloss-theme-dark {
+  --gloss-bg: #14161a;
+  --gloss-bg-subtle: #1c1f26;
+  --gloss-bg-hover: #252933;
+  --gloss-border: #2a2e38;
+  --gloss-border-strong: #393f4d;
+  --gloss-ink: #f2f4f8;
+  --gloss-ink-secondary: #9ba3b0;
+  --gloss-ink-muted: #68707e;
+  --gloss-accent: #5c8dff;
+  --gloss-accent-soft: rgba(92, 141, 255, 0.14);
+  --gloss-accent-ink: #94b5ff;
+  --gloss-ready: #34c78a;
+  --gloss-warn: #f0ad4e;
+  --gloss-danger: #ef6464;
+  --gloss-shadow: 0 22px 54px -12px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  color-scheme: dark;
+}
+
+.gloss-root {
+  font-family: var(--gloss-font-sans);
+  color: var(--gloss-ink);
+  background: var(--gloss-bg);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  line-height: 1.6;
+  box-sizing: border-box;
+}
+
+.gloss-root *,
+.gloss-root *::before,
+.gloss-root *::after {
+  box-sizing: border-box;
+  --tw-space-y-reverse: 0;
+  --tw-divide-y-reverse: 0;
+  --tw-border-style: solid;
+}
+
+.gloss-popup-body {
+  margin: 0;
+  padding: 0;
+  width: 424px;
+  background: var(--gloss-bg);
+  overflow: hidden;
+}
+
+.gloss-sidepanel-body {
+  margin: 0;
+  padding: 0;
+  min-height: 100vh;
+  background: var(--gloss-bg);
+}
+
+.gloss-headword {
+  font-family: var(--gloss-font-serif);
+  letter-spacing: -0.015em;
+}
+
+.gloss-mono {
+  font-family: var(--gloss-font-mono);
+}
+
+/* Crisp streaming caret */
+@keyframes gloss-caret-blink {
+  0%, 48% { opacity: 1; }
+  52%, 100% { opacity: 0.18; }
+}
+
+.gloss-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  margin-left: 3px;
+  vertical-align: -0.14em;
+  border-radius: 1px;
+  background: var(--gloss-accent);
+  animation: gloss-caret-blink 0.9s ease-in-out infinite;
+}
+
+/* Subtle popover entrance */
+@keyframes gloss-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.gloss-popover-enter {
+  animation: gloss-pop-in 150ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Subtle shimmer for waiting first token */
+@keyframes gloss-pulse-bar {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 0.72; }
+}
+
+.gloss-skeleton-line {
+  height: 12px;
+  border-radius: 4px;
+  background: var(--gloss-border);
+  animation: gloss-pulse-bar 1.2s ease-in-out infinite;
+}
+
+/* Quiet thin scrollbars */
+.gloss-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.gloss-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.gloss-scroll::-webkit-scrollbar-thumb {
+  background: var(--gloss-border-strong);
+  border-radius: 999px;
+}
