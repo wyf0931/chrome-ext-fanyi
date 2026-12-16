@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowLeftRight,
   CornerDownLeft,
   PanelRightOpen,
@@ -7,7 +8,11 @@ import {
   X,
 } from 'lucide-react';
 import { MODE_TAB_CAPABILITIES } from '../core/capabilities/registry';
-import { openGlossSidePanel } from '../core/client';
+import {
+  clearRemoteCache,
+  fetchDiagnostics,
+  openGlossSettingsPage,
+} from '../core/client';
 import { classifyInputKind, detectDirection } from '../core/router';
 import {
   getSettings,
@@ -18,6 +23,7 @@ import {
 } from '../core/storage';
 import type {
   CapabilityId,
+  DiagnosticsReport,
   ProviderId,
   SummaryStyle,
   ToneStyle,
@@ -25,14 +31,17 @@ import type {
   UserSettings,
   VocabItem,
 } from '../core/types';
+import { EngineSettingsPanel } from '../ui/EngineSettingsPanel';
 import { ResultSurface } from '../ui/ResultSurface';
 import { useGlossExecution } from '../ui/useGlossExecution';
 
 type TabMode = 'translate' | 'summarize' | 'outline';
+type PopupView = 'main' | 'settings';
 
 const PROVIDER_ORDER: ProviderId[] = ['openai-compatible', 'ollama', 'chrome-nano'];
 
 export const PopupApp: React.FC = () => {
+  const [view, setView] = useState<PopupView>('main');
   const [settings, setSettings] = useState<UserSettings | null>(null);
   const [mode, setMode] = useState<TabMode>('translate');
   const [direction, setDirection] = useState<TranslationDirection>('auto');
@@ -41,9 +50,22 @@ export const PopupApp: React.FC = () => {
   const [input, setInput] = useState('');
   const [submittedText, setSubmittedText] = useState('');
   const [vocab, setVocab] = useState<VocabItem[]>([]);
+  const [diagnostics, setDiagnostics] = useState<DiagnosticsReport | null>(null);
+  const [testingBench, setTestingBench] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const currentWindowIdRef = useRef<number | undefined>(undefined);
   const { state, execute, reset } = useGlossExecution();
+
+  const loadDiagnostics = useCallback(async (runBenchmark = false) => {
+    if (runBenchmark) setTestingBench(true);
+    try {
+      const report = await fetchDiagnostics(runBenchmark);
+      setDiagnostics(report);
+    } finally {
+      if (runBenchmark) setTestingBench(false);
+    }
+  }, []);
 
   useEffect(() => {
     void getSettings().then((s) => {
@@ -53,6 +75,13 @@ export const PopupApp: React.FC = () => {
       document.documentElement.setAttribute('data-theme', s.theme);
     });
     void listVocab().then(setVocab);
+
+    // Pre-cache current windowId so chrome.sidePanel.open() can be invoked synchronously on click
+    if (typeof chrome !== 'undefined' && chrome.windows?.getCurrent) {
+      void chrome.windows.getCurrent().then((w) => {
+        currentWindowIdRef.current = w.id;
+      });
+    }
 
     requestAnimationFrame(() => textareaRef.current?.focus());
   }, []);
@@ -93,6 +122,41 @@ export const PopupApp: React.FC = () => {
     [input, mode, direction, tone, summaryStyle, execute],
   );
 
+  const handlePatchSetting = async (patch: Partial<UserSettings>) => {
+    const next = await updateSettings(patch);
+    setSettings(next);
+    if (patch.theme) {
+      document.documentElement.setAttribute('data-theme', patch.theme);
+    }
+    if (patch.defaultTone) setTone(patch.defaultTone);
+    if (patch.defaultSummaryStyle) setSummaryStyle(patch.defaultSummaryStyle);
+  };
+
+  const openInlineSettings = () => {
+    setView('settings');
+    void loadDiagnostics(false);
+  };
+
+  /**
+   * Opens Chrome Side Panel SYNCHRONOUSLY inside the user click gesture (zero prior await).
+   * Falls back cleanly to a full extension tab if sidePanel.open is unavailable.
+   */
+  const handleOpenSidePanelSync = () => {
+    const winId = currentWindowIdRef.current;
+    if (typeof chrome !== 'undefined' && chrome.sidePanel?.open && winId !== undefined) {
+      chrome.sidePanel
+        .open({ windowId: winId })
+        .then(() => window.close())
+        .catch(() => {
+          void openGlossSettingsPage().then(() => window.close());
+        });
+      return;
+    }
+    void chrome.tabs?.create({ url: chrome.runtime.getURL('sidepanel.html') }).then(() => {
+      window.close();
+    });
+  };
+
   const cycleDirection = () => {
     const next: TranslationDirection =
       direction === 'auto'
@@ -108,19 +172,15 @@ export const PopupApp: React.FC = () => {
     }
   };
 
-  const handleSwitchProvider = async (nextProvider: ProviderId) => {
-    const updated = await updateSettings({ activeProvider: nextProvider });
-    setSettings(updated);
-    if (submittedText) {
-      runAction({ text: submittedText, providerOverride: nextProvider });
-    }
-  };
-
   const cycleProvider = () => {
     if (!settings) return;
     const idx = PROVIDER_ORDER.indexOf(settings.activeProvider);
     const next = PROVIDER_ORDER[(idx + 1) % PROVIDER_ORDER.length];
-    void handleSwitchProvider(next);
+    void handlePatchSetting({ activeProvider: next }).then(() => {
+      if (submittedText) {
+        runAction({ text: submittedText, providerOverride: next });
+      }
+    });
   };
 
   const handleModeSwitch = (nextMode: TabMode) => {
@@ -179,10 +239,6 @@ export const PopupApp: React.FC = () => {
     setVocab(next);
   };
 
-  const openPanel = (tab?: 'workbench' | 'vocab' | 'settings') => {
-    void openGlossSidePanel(tab).then(() => window.close());
-  };
-
   const directionLabel =
     direction === 'auto'
       ? inferredDirection === 'en-to-zh'
@@ -215,6 +271,64 @@ export const PopupApp: React.FC = () => {
 
   const needsByokSetup =
     settings?.activeProvider === 'openai-compatible' && !settings.openai.apiKey.trim();
+
+  // Inline Settings View right inside Popup — 0ms response, zero sidePanel gesture fragility!
+  if (view === 'settings' && settings) {
+    return (
+      <div
+        className={`gloss-root flex max-h-[580px] w-[424px] flex-col ${
+          settings.theme ? `gloss-theme-${settings.theme}` : 'gloss-theme-system'
+        }`}
+      >
+        <header
+          className="flex items-center justify-between px-3.5 py-2.5"
+          style={{ borderBottom: '1px solid var(--gloss-border)' }}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setView('main');
+              requestAnimationFrame(() => textareaRef.current?.focus());
+            }}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-1 py-0.5 text-[13px] font-medium"
+            style={{ color: 'var(--gloss-ink)' }}
+          >
+            <ArrowLeft size={14} strokeWidth={1.9} />
+            <span>返回翻译</span>
+          </button>
+
+          <span className="text-[12.5px] font-semibold" style={{ color: 'var(--gloss-ink-secondary)' }}>
+            模型与设置
+          </span>
+
+          <button
+            type="button"
+            onClick={handleOpenSidePanelSync}
+            title="在侧边栏中打开"
+            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent"
+            style={{ color: 'var(--gloss-ink-secondary)' }}
+          >
+            <PanelRightOpen size={14.5} strokeWidth={1.7} />
+          </button>
+        </header>
+
+        <main className="gloss-scroll flex-1 overflow-y-auto p-3.5">
+          <EngineSettingsPanel
+            settings={settings}
+            diagnostics={diagnostics}
+            testingBench={testingBench}
+            compact
+            onPatchSetting={handlePatchSetting}
+            onRunNanoDiagnostics={loadDiagnostics}
+            onClearCache={async () => {
+              await clearRemoteCache();
+              await loadDiagnostics(false);
+            }}
+          />
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -270,7 +384,7 @@ export const PopupApp: React.FC = () => {
         <div className="flex items-center gap-0.5">
           <button
             type="button"
-            onClick={() => openPanel('settings')}
+            onClick={openInlineSettings}
             title="配置模型引擎与偏好设置"
             className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent transition-colors"
             style={{ color: 'var(--gloss-ink-secondary)' }}
@@ -279,7 +393,7 @@ export const PopupApp: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => openPanel('workbench')}
+            onClick={handleOpenSidePanelSync}
             title="打开侧边栏工作台与生词本"
             className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent transition-colors"
             style={{ color: 'var(--gloss-ink-secondary)' }}
@@ -424,7 +538,7 @@ export const PopupApp: React.FC = () => {
               onSwitchToPassage={() => {
                 runAction({ text: submittedText, capability: 'translate' });
               }}
-              onOpenSettings={() => openPanel('settings')}
+              onOpenSettings={openInlineSettings}
             />
           </div>
         ) : (
@@ -447,7 +561,7 @@ export const PopupApp: React.FC = () => {
                 </div>
                 <button
                   type="button"
-                  onClick={() => openPanel('settings')}
+                  onClick={openInlineSettings}
                   className="shrink-0 cursor-pointer rounded-md border-0 px-2.5 py-1 text-[11.5px] font-medium"
                   style={{ background: 'var(--gloss-accent)', color: '#ffffff' }}
                 >

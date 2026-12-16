@@ -305,20 +305,40 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === 'GLOSS_OPEN_SETTINGS_TAB') {
+    void chrome.tabs
+      .create({ url: chrome.runtime.getURL('sidepanel.html#settings') })
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
   if (msg.type === 'GLOSS_OPEN_SIDEPANEL') {
     void (async () => {
-      const windowId = sender.tab?.windowId;
-      if (chrome.sidePanel?.open) {
-        if (windowId !== undefined) {
-          await chrome.sidePanel.open({ windowId });
-        } else {
+      try {
+        const windowId = sender.tab?.windowId;
+        if (chrome.sidePanel?.open) {
+          if (windowId !== undefined) {
+            await chrome.sidePanel.open({ windowId });
+            sendResponse({ ok: true });
+            return;
+          }
           const current = await chrome.windows.getCurrent();
           if (current.id !== undefined) {
             await chrome.sidePanel.open({ windowId: current.id });
+            sendResponse({ ok: true });
+            return;
           }
         }
+      } catch {
+        // sidePanel.open() requires a synchronous user gesture; fall back cleanly to an extension tab
       }
-      sendResponse({ ok: true });
+      try {
+        await chrome.tabs.create({ url: chrome.runtime.getURL('sidepanel.html') });
+        sendResponse({ ok: true });
+      } catch {
+        sendResponse({ ok: false });
+      }
     })();
     return true;
   }

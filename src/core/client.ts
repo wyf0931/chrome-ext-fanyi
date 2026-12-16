@@ -200,9 +200,21 @@ export async function clearRemoteCache(): Promise<void> {
   }
 }
 
+export async function openGlossSettingsPage(): Promise<void> {
+  if (isExtensionWindowContext() && typeof chrome !== 'undefined' && chrome.tabs?.create) {
+    await chrome.tabs.create({ url: chrome.runtime.getURL('sidepanel.html#settings') });
+    return;
+  }
+  await chrome.runtime.sendMessage({ type: 'GLOSS_OPEN_SETTINGS_TAB' });
+}
+
 export async function openGlossSidePanel(
   openTab?: 'workbench' | 'vocab' | 'settings',
 ): Promise<void> {
+  if (openTab === 'settings') {
+    await openGlossSettingsPage();
+    return;
+  }
   if (openTab) {
     await setPendingSidePanelTask({
       text: '',
