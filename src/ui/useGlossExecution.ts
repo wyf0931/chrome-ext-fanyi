@@ -17,6 +17,7 @@ export interface GlossExecutionState {
   text: string;
   dictionary: Partial<DictionaryEntry> | null;
   engine: StreamEngineTag | null;
+  engineLabel: string | null;
   elapsedMs: number | null;
   fromCache: boolean;
   error: {
@@ -34,6 +35,7 @@ const INITIAL_STATE: GlossExecutionState = {
   text: '',
   dictionary: null,
   engine: null,
+  engineLabel: null,
   elapsedMs: null,
   fromCache: false,
   error: null,
@@ -69,6 +71,7 @@ export function useGlossExecution() {
       text: '',
       dictionary: null,
       engine: null,
+      engineLabel: null,
       elapsedMs: null,
       fromCache: false,
       error: null,
@@ -86,6 +89,7 @@ export function useGlossExecution() {
             resolvedCapability: event.resolvedCapability,
             resolvedDirection: event.resolvedDirection ?? prev.resolvedDirection,
             engine: event.engine,
+            engineLabel: event.engineLabel ?? prev.engineLabel,
             fromCache: Boolean(event.fromCache),
           }));
           return;
@@ -112,6 +116,7 @@ export function useGlossExecution() {
             text: event.text,
             dictionary: event.dictionary ?? prev.dictionary,
             engine: event.engine,
+            engineLabel: event.engineLabel ?? prev.engineLabel,
             elapsedMs: event.elapsedMs,
             fromCache: Boolean(event.fromCache),
             error: null,

@@ -1,6 +1,6 @@
 import { chromeAIRuntime } from './ai/runtime';
 import { executeCapability } from './capabilities/registry';
-import { clearCache, getCacheSize } from './storage';
+import { clearCache, getCacheSize, setPendingSidePanelTask } from './storage';
 import type {
   DiagnosticsReport,
   ExecutionRequest,
@@ -200,6 +200,16 @@ export async function clearRemoteCache(): Promise<void> {
   }
 }
 
-export async function openGlossSidePanel(): Promise<void> {
+export async function openGlossSidePanel(
+  openTab?: 'workbench' | 'vocab' | 'settings',
+): Promise<void> {
+  if (openTab) {
+    await setPendingSidePanelTask({
+      text: '',
+      capability: 'auto',
+      openTab,
+      timestamp: Date.now(),
+    });
+  }
   await chrome.runtime.sendMessage({ type: 'GLOSS_OPEN_SIDEPANEL' });
 }

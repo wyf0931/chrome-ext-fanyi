@@ -16,6 +16,7 @@ interface PassageCardProps {
   tone: ToneStyle;
   summaryStyle: SummaryStyle;
   engine: StreamEngineTag | null;
+  engineLabel?: string | null;
   elapsedMs: number | null;
   fromCache: boolean;
   isSaved: boolean;
@@ -44,6 +45,7 @@ export const PassageCard: React.FC<PassageCardProps> = ({
   tone,
   summaryStyle,
   engine,
+  engineLabel,
   elapsedMs,
   fromCache,
   isSaved,
@@ -61,12 +63,13 @@ export const PassageCard: React.FC<PassageCardProps> = ({
     setTimeout(() => setCopied(false), 1400);
   };
 
-  const engineLabel =
-    engine === 'chrome-summarizer'
+  const resolvedEngineLabel =
+    engineLabel ||
+    (engine === 'chrome-summarizer'
       ? 'Chrome Summarizer'
       : fromCache
         ? '本地缓存'
-        : 'Gemini Nano';
+        : 'Gloss AI');
 
   return (
     <div className="space-y-3">
@@ -145,7 +148,7 @@ export const PassageCard: React.FC<PassageCardProps> = ({
             <span className="gloss-mono text-[11px]" style={{ color: 'var(--gloss-ink-muted)' }}>
               {streaming
                 ? '结构提取中…'
-                : `${engineLabel}${elapsedMs ? ` · ${(elapsedMs / 1000).toFixed(2)}s` : ''}`}
+                : `${resolvedEngineLabel}${elapsedMs ? ` · ${(elapsedMs / 1000).toFixed(2)}s` : ''}`}
             </span>
           )}
         </div>
@@ -205,14 +208,14 @@ export const PassageCard: React.FC<PassageCardProps> = ({
           className="flex items-center justify-end text-[10.5px]"
           style={{ color: 'var(--gloss-ink-muted)' }}
         >
-          <span className="gloss-mono">
+          <span className="gloss-mono truncate">
             {streaming
-              ? `${engineLabel} 推理中…`
+              ? `${resolvedEngineLabel} 推理中…`
               : fromCache
                 ? `本地缓存 · ${elapsedMs ?? 1}ms`
                 : elapsedMs
-                  ? `${engineLabel} · ${(elapsedMs / 1000).toFixed(2)}s`
-                  : engineLabel}
+                  ? `${resolvedEngineLabel} · ${(elapsedMs / 1000).toFixed(2)}s`
+                  : resolvedEngineLabel}
           </span>
         </div>
       )}

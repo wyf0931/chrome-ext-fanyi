@@ -35,15 +35,31 @@ function hasChromeStorage(): boolean {
 }
 
 export async function getSettings(): Promise<UserSettings> {
-  if (!hasChromeStorage()) return { ...DEFAULT_SETTINGS };
+  if (!hasChromeStorage()) {
+    return {
+      ...DEFAULT_SETTINGS,
+      openai: { ...DEFAULT_SETTINGS.openai },
+      ollama: { ...DEFAULT_SETTINGS.ollama },
+    };
+  }
   const result = await chrome.storage.local.get(KEYS.SETTINGS);
   const stored = result[KEYS.SETTINGS] as Partial<UserSettings> | undefined;
-  return { ...DEFAULT_SETTINGS, ...stored };
+  return {
+    ...DEFAULT_SETTINGS,
+    ...stored,
+    openai: { ...DEFAULT_SETTINGS.openai, ...(stored?.openai ?? {}) },
+    ollama: { ...DEFAULT_SETTINGS.ollama, ...(stored?.ollama ?? {}) },
+  };
 }
 
 export async function updateSettings(patch: Partial<UserSettings>): Promise<UserSettings> {
   const current = await getSettings();
-  const next = { ...current, ...patch };
+  const next: UserSettings = {
+    ...current,
+    ...patch,
+    openai: patch.openai ? { ...current.openai, ...patch.openai } : current.openai,
+    ollama: patch.ollama ? { ...current.ollama, ...patch.ollama } : current.ollama,
+  };
   if (hasChromeStorage()) {
     await chrome.storage.local.set({ [KEYS.SETTINGS]: next });
   }

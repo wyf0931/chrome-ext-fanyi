@@ -3,20 +3,22 @@ import {
   ArrowLeftRight,
   CornerDownLeft,
   PanelRightOpen,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { MODE_TAB_CAPABILITIES } from '../core/capabilities/registry';
-import { fetchDiagnostics, openGlossSidePanel } from '../core/client';
+import { openGlossSidePanel } from '../core/client';
 import { classifyInputKind, detectDirection } from '../core/router';
 import {
   getSettings,
   listVocab,
   removeVocabItem,
   saveVocabItem,
+  updateSettings,
 } from '../core/storage';
 import type {
   CapabilityId,
-  NormalizedAPIStatus,
+  ProviderId,
   SummaryStyle,
   ToneStyle,
   TranslationDirection,
@@ -28,6 +30,8 @@ import { useGlossExecution } from '../ui/useGlossExecution';
 
 type TabMode = 'translate' | 'summarize' | 'outline';
 
+const PROVIDER_ORDER: ProviderId[] = ['openai-compatible', 'ollama', 'chrome-nano'];
+
 export const PopupApp: React.FC = () => {
   const [settings, setSettings] = useState<UserSettings | null>(null);
   const [mode, setMode] = useState<TabMode>('translate');
@@ -36,7 +40,6 @@ export const PopupApp: React.FC = () => {
   const [summaryStyle, setSummaryStyle] = useState<SummaryStyle>('key-points');
   const [input, setInput] = useState('');
   const [submittedText, setSubmittedText] = useState('');
-  const [nanoStatus, setNanoStatus] = useState<NormalizedAPIStatus>('available');
   const [vocab, setVocab] = useState<VocabItem[]>([]);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -50,14 +53,7 @@ export const PopupApp: React.FC = () => {
       document.documentElement.setAttribute('data-theme', s.theme);
     });
     void listVocab().then(setVocab);
-    void fetchDiagnostics(false)
-      .then((report) => {
-        const lm = report.apis.find((a) => a.id === 'LanguageModel');
-        if (lm) setNanoStatus(lm.status);
-      })
-      .catch(() => {});
 
-    // Instant autofocus for zero-friction Raycast-like feel
     requestAnimationFrame(() => textareaRef.current?.focus());
   }, []);
 
@@ -74,6 +70,7 @@ export const PopupApp: React.FC = () => {
       direction?: TranslationDirection;
       tone?: ToneStyle;
       summaryStyle?: SummaryStyle;
+      providerOverride?: ProviderId;
       bypassCache?: boolean;
     }) => {
       const targetText = (overrides?.text ?? input).trim();
@@ -89,6 +86,7 @@ export const PopupApp: React.FC = () => {
         direction: overrides?.direction ?? direction,
         tone: overrides?.tone ?? tone,
         summaryStyle: overrides?.summaryStyle ?? summaryStyle,
+        providerOverride: overrides?.providerOverride,
         bypassCache: overrides?.bypassCache,
       });
     },
@@ -108,6 +106,21 @@ export const PopupApp: React.FC = () => {
     if (submittedText) {
       runAction({ text: submittedText, direction: next });
     }
+  };
+
+  const handleSwitchProvider = async (nextProvider: ProviderId) => {
+    const updated = await updateSettings({ activeProvider: nextProvider });
+    setSettings(updated);
+    if (submittedText) {
+      runAction({ text: submittedText, providerOverride: nextProvider });
+    }
+  };
+
+  const cycleProvider = () => {
+    if (!settings) return;
+    const idx = PROVIDER_ORDER.indexOf(settings.activeProvider);
+    const next = PROVIDER_ORDER[(idx + 1) % PROVIDER_ORDER.length];
+    void handleSwitchProvider(next);
   };
 
   const handleModeSwitch = (nextMode: TabMode) => {
@@ -166,6 +179,10 @@ export const PopupApp: React.FC = () => {
     setVocab(next);
   };
 
+  const openPanel = (tab?: 'workbench' | 'vocab' | 'settings') => {
+    void openGlossSidePanel(tab).then(() => window.close());
+  };
+
   const directionLabel =
     direction === 'auto'
       ? inferredDirection === 'en-to-zh'
@@ -175,12 +192,29 @@ export const PopupApp: React.FC = () => {
         ? '英 → 中'
         : '中 → 英';
 
-  const statusDotColor =
-    nanoStatus === 'available'
-      ? 'var(--gloss-ready)'
-      : nanoStatus === 'downloadable' || nanoStatus === 'downloading'
-        ? 'var(--gloss-warn)'
-        : 'var(--gloss-danger)';
+  const providerChip = useMemo(() => {
+    if (!settings) return { label: 'Gloss AI', ready: true };
+    if (settings.activeProvider === 'openai-compatible') {
+      const configured = Boolean(settings.openai.apiKey.trim() && settings.openai.baseUrl.trim());
+      return {
+        label: configured
+          ? `${settings.openai.label || 'BYOK'} · ${settings.openai.model || '未设模型'}`
+          : 'OpenAI 兼容 · 待配置',
+        ready: configured,
+      };
+    }
+    if (settings.activeProvider === 'ollama') {
+      const host = settings.ollama.presetId === 'lmstudio' ? 'LM Studio' : 'Ollama';
+      return {
+        label: `${host} · ${settings.ollama.model || 'local'}`,
+        ready: true,
+      };
+    }
+    return { label: 'Chrome Nano', ready: true };
+  }, [settings]);
+
+  const needsByokSetup =
+    settings?.activeProvider === 'openai-compatible' && !settings.openai.apiKey.trim();
 
   return (
     <div
@@ -196,15 +230,19 @@ export const PopupApp: React.FC = () => {
         <div className="flex items-center gap-2">
           <span
             className="inline-block h-2 w-2 rounded-full"
-            title={`Gemini Nano 状态: ${nanoStatus}`}
-            style={{ background: statusDotColor }}
+            style={{
+              background: providerChip.ready ? 'var(--gloss-ready)' : 'var(--gloss-warn)',
+            }}
           />
-          <span className="text-[13.5px] font-semibold tracking-tight" style={{ color: 'var(--gloss-ink)' }}>
+          <span
+            className="text-[13.5px] font-semibold tracking-tight"
+            style={{ color: 'var(--gloss-ink)' }}
+          >
             Gloss
           </span>
         </div>
 
-        {/* Minimal Segmented Control for Extensible Chrome Built-in AI Capabilities */}
+        {/* Minimal Segmented Control for Extensible AI Capabilities */}
         <nav
           className="flex items-center rounded-lg p-0.5"
           style={{ background: 'var(--gloss-bg-subtle)' }}
@@ -229,15 +267,26 @@ export const PopupApp: React.FC = () => {
           })}
         </nav>
 
-        <button
-          type="button"
-          onClick={() => void openGlossSidePanel().then(() => window.close())}
-          title="打开侧边栏工作台、生词本与本地 AI 诊断"
-          className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent transition-colors"
-          style={{ color: 'var(--gloss-ink-secondary)' }}
-        >
-          <PanelRightOpen size={15} strokeWidth={1.7} />
-        </button>
+        <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => openPanel('settings')}
+            title="配置模型引擎与偏好设置"
+            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent transition-colors"
+            style={{ color: 'var(--gloss-ink-secondary)' }}
+          >
+            <SlidersHorizontal size={14} strokeWidth={1.7} />
+          </button>
+          <button
+            type="button"
+            onClick={() => openPanel('workbench')}
+            title="打开侧边栏工作台与生词本"
+            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent transition-colors"
+            style={{ color: 'var(--gloss-ink-secondary)' }}
+          >
+            <PanelRightOpen size={15} strokeWidth={1.7} />
+          </button>
+        </div>
       </header>
 
       {/* Input Well */}
@@ -285,17 +334,14 @@ export const PopupApp: React.FC = () => {
                     <span>{directionLabel}</span>
                   </button>
                   {input.trim().length > 0 && (
-                    <span
-                      className="text-[11px]"
-                      style={{ color: 'var(--gloss-ink-muted)' }}
-                    >
+                    <span className="text-[11px]" style={{ color: 'var(--gloss-ink-muted)' }}>
                       {inputKind === 'word' ? '词典模式' : '译文模式'}
                     </span>
                   )}
                 </>
               ) : (
                 <span className="text-[11px]" style={{ color: 'var(--gloss-ink-muted)' }}>
-                  {mode === 'summarize' ? '本地 Summarizer / Nano' : '本地 Gemini Nano 结构提取'}
+                  {mode === 'summarize' ? '要点提炼 / TL;DR' : '结构化大纲提取'}
                 </span>
               )}
             </div>
@@ -327,7 +373,15 @@ export const PopupApp: React.FC = () => {
                   color: '#ffffff',
                 }}
               >
-                <span>{mode === 'translate' ? (inputKind === 'word' && input.trim() ? '查词' : '翻译') : mode === 'summarize' ? '提炼' : '提取'}</span>
+                <span>
+                  {mode === 'translate'
+                    ? inputKind === 'word' && input.trim()
+                      ? '查词'
+                      : '翻译'
+                    : mode === 'summarize'
+                      ? '提炼'
+                      : '提取'}
+                </span>
                 <CornerDownLeft size={11} strokeWidth={2} />
               </button>
             </div>
@@ -370,10 +424,38 @@ export const PopupApp: React.FC = () => {
               onSwitchToPassage={() => {
                 runAction({ text: submittedText, capability: 'translate' });
               }}
+              onOpenSettings={() => openPanel('settings')}
             />
           </div>
         ) : (
           <div className="space-y-2.5 pt-0.5">
+            {needsByokSetup && (
+              <div
+                className="flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-[12px]"
+                style={{
+                  background: 'var(--gloss-accent-soft)',
+                  border: '1px solid var(--gloss-border)',
+                }}
+              >
+                <div className="min-w-0">
+                  <div className="font-medium" style={{ color: 'var(--gloss-ink)' }}>
+                    填入 API Key 即可开箱使用
+                  </div>
+                  <div className="text-[11px]" style={{ color: 'var(--gloss-ink-secondary)' }}>
+                    支持 DeepSeek / OpenAI / Gemini / Ollama
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openPanel('settings')}
+                  className="shrink-0 cursor-pointer rounded-md border-0 px-2.5 py-1 text-[11.5px] font-medium"
+                  style={{ background: 'var(--gloss-accent)', color: '#ffffff' }}
+                >
+                  去配置
+                </button>
+              </div>
+            )}
+
             {vocab.length > 0 && (
               <div className="space-y-1.5">
                 <div className="text-[11px]" style={{ color: 'var(--gloss-ink-muted)' }}>
@@ -404,14 +486,28 @@ export const PopupApp: React.FC = () => {
             )}
 
             <div
-              className="flex items-center justify-between pt-1.5 text-[11px]"
+              className="flex items-center justify-between gap-2 pt-1.5 text-[11px]"
               style={{
                 borderTop: '1px solid var(--gloss-border)',
                 color: 'var(--gloss-ink-muted)',
               }}
             >
-              <span>100% 本地模型 · 拒绝机翻</span>
-              <span className="gloss-mono">Enter 执行 · ⇧Enter 换行</span>
+              <button
+                type="button"
+                onClick={cycleProvider}
+                title="点击快速切换引擎（OpenAI 兼容 / 本地 Ollama / Chrome Nano）"
+                className="inline-flex max-w-[230px] cursor-pointer items-center gap-1.5 truncate rounded border-0 bg-transparent p-0 text-[11px] transition-colors hover:underline"
+                style={{ color: 'var(--gloss-ink-secondary)' }}
+              >
+                <span
+                  className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{
+                    background: providerChip.ready ? 'var(--gloss-ready)' : 'var(--gloss-warn)',
+                  }}
+                />
+                <span className="truncate">{providerChip.label}</span>
+              </button>
+              <span className="gloss-mono shrink-0">Enter 执行 · ⇧Enter 换行</span>
             </div>
           </div>
         )}

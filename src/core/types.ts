@@ -1,10 +1,92 @@
 export type CapabilityId = 'translate' | 'dictionary' | 'summarize' | 'outline';
 
+export type ProviderId = 'openai-compatible' | 'ollama' | 'chrome-nano';
+
 export type TranslationDirection = 'auto' | 'en-to-zh' | 'zh-to-en';
 export type ResolvedDirection = 'en-to-zh' | 'zh-to-en';
 export type ToneStyle = 'natural' | 'technical' | 'concise';
 export type SummaryStyle = 'key-points' | 'tldr' | 'headline';
 export type ThemePreference = 'system' | 'light' | 'dark';
+
+export interface OpenAICompatibleConfig {
+  presetId: string;
+  label: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+}
+
+export interface LocalOllamaConfig {
+  presetId: 'ollama' | 'lmstudio';
+  baseUrl: string;
+  model: string;
+}
+
+export interface OpenAIPreset {
+  id: string;
+  label: string;
+  baseUrl: string;
+  defaultModel: string;
+  placeholderKey: string;
+}
+
+export const OPENAI_PRESETS: OpenAIPreset[] = [
+  {
+    id: 'deepseek',
+    label: 'DeepSeek',
+    baseUrl: 'https://api.deepseek.com/v1',
+    defaultModel: 'deepseek-chat',
+    placeholderKey: 'sk-...',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    baseUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4o-mini',
+    placeholderKey: 'sk-proj-...',
+  },
+  {
+    id: 'gemini',
+    label: 'Gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    defaultModel: 'gemini-2.5-flash',
+    placeholderKey: 'AIza...',
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    defaultModel: 'google/gemini-2.5-flash',
+    placeholderKey: 'sk-or-...',
+  },
+  {
+    id: 'custom',
+    label: '自定义',
+    baseUrl: '',
+    defaultModel: '',
+    placeholderKey: 'sk-...',
+  },
+];
+
+export const LOCAL_SERVER_PRESETS: Array<{
+  id: 'ollama' | 'lmstudio';
+  label: string;
+  baseUrl: string;
+  defaultModel: string;
+}> = [
+  {
+    id: 'ollama',
+    label: 'Ollama',
+    baseUrl: 'http://localhost:11434/v1',
+    defaultModel: 'qwen2.5:7b',
+  },
+  {
+    id: 'lmstudio',
+    label: 'LM Studio',
+    baseUrl: 'http://localhost:1234/v1',
+    defaultModel: 'local-model',
+  },
+];
 
 export interface DictionaryDefinition {
   pos: string;
@@ -35,10 +117,16 @@ export interface ExecutionRequest {
   direction?: TranslationDirection;
   tone?: ToneStyle;
   summaryStyle?: SummaryStyle;
+  providerOverride?: ProviderId;
   bypassCache?: boolean;
 }
 
-export type StreamEngineTag = 'gemini-nano' | 'chrome-summarizer' | 'local-cache';
+export type StreamEngineTag =
+  | 'openai-compatible'
+  | 'ollama'
+  | 'gemini-nano'
+  | 'chrome-summarizer'
+  | 'local-cache';
 
 export type PortServerEvent =
   | {
@@ -47,6 +135,7 @@ export type PortServerEvent =
       resolvedCapability: CapabilityId;
       resolvedDirection?: ResolvedDirection;
       engine: StreamEngineTag;
+      engineLabel?: string;
       fromCache?: boolean;
     }
   | {
@@ -64,13 +153,20 @@ export type PortServerEvent =
       text: string;
       dictionary?: DictionaryEntry;
       engine: StreamEngineTag;
+      engineLabel?: string;
       elapsedMs: number;
       fromCache?: boolean;
     }
   | {
       type: 'error';
       requestId: string;
-      code: 'UNAVAILABLE' | 'DOWNLOAD_REQUIRED' | 'ABORTED' | 'EMPTY_INPUT' | 'RUNTIME_ERROR';
+      code:
+        | 'UNAVAILABLE'
+        | 'DOWNLOAD_REQUIRED'
+        | 'CONFIG_REQUIRED'
+        | 'ABORTED'
+        | 'EMPTY_INPUT'
+        | 'RUNTIME_ERROR';
       message: string;
       hint?: string;
     };
@@ -105,6 +201,14 @@ export interface DiagnosticsReport {
   benchmarkSample?: string;
 }
 
+export interface ProviderTestResult {
+  ok: boolean;
+  elapsedMs: number;
+  sample?: string;
+  error?: string;
+  hint?: string;
+}
+
 export interface VocabItem {
   id: string;
   word: string;
@@ -121,6 +225,10 @@ export interface VocabItem {
 
 export interface UserSettings {
   theme: ThemePreference;
+  activeProvider: ProviderId;
+  openai: OpenAICompatibleConfig;
+  ollama: LocalOllamaConfig;
+  autoFallbackToByok: boolean;
   defaultTone: ToneStyle;
   defaultSummaryStyle: SummaryStyle;
   altDoubleClickLookup: boolean;
@@ -129,6 +237,20 @@ export interface UserSettings {
 
 export const DEFAULT_SETTINGS: UserSettings = {
   theme: 'system',
+  activeProvider: 'openai-compatible',
+  openai: {
+    presetId: 'deepseek',
+    label: 'DeepSeek',
+    baseUrl: 'https://api.deepseek.com/v1',
+    apiKey: '',
+    model: 'deepseek-chat',
+  },
+  ollama: {
+    presetId: 'ollama',
+    baseUrl: 'http://localhost:11434/v1',
+    model: 'qwen2.5:7b',
+  },
+  autoFallbackToByok: true,
   defaultTone: 'natural',
   defaultSummaryStyle: 'key-points',
   altDoubleClickLookup: false,
@@ -140,6 +262,7 @@ export interface PendingSidePanelTask {
   capability: CapabilityId | 'auto';
   contextSentence?: string;
   pageTitle?: string;
+  openTab?: 'workbench' | 'vocab' | 'settings';
   timestamp: number;
 }
 

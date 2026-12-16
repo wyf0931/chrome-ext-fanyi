@@ -1,13 +1,33 @@
 import React from 'react';
-import { AlertCircle, RotateCcw } from 'lucide-react';
+import { AlertCircle, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { openGlossSidePanel } from '../core/client';
 
 interface ErrorBannerProps {
+  code?: string;
   message: string;
   hint?: string;
   onRetry?: () => void;
+  onOpenSettings?: () => void;
 }
 
-export const ErrorBanner: React.FC<ErrorBannerProps> = ({ message, hint, onRetry }) => {
+export const ErrorBanner: React.FC<ErrorBannerProps> = ({
+  code,
+  message,
+  hint,
+  onRetry,
+  onOpenSettings,
+}) => {
+  const showSettingsCta =
+    code === 'CONFIG_REQUIRED' || code === 'UNAVAILABLE' || code === 'DOWNLOAD_REQUIRED';
+
+  const handleOpenSettings = () => {
+    if (onOpenSettings) {
+      onOpenSettings();
+      return;
+    }
+    void openGlossSidePanel('settings');
+  };
+
   return (
     <div
       className="rounded-lg p-3 text-[13px]"
@@ -28,12 +48,29 @@ export const ErrorBanner: React.FC<ErrorBannerProps> = ({ message, hint, onRetry
             {message}
           </div>
           {hint && (
-            <div className="text-[12px] leading-relaxed" style={{ color: 'var(--gloss-ink-secondary)' }}>
+            <div
+              className="text-[12px] leading-relaxed"
+              style={{ color: 'var(--gloss-ink-secondary)' }}
+            >
               {hint}
             </div>
           )}
-          {onRetry && (
-            <div className="pt-1">
+          <div className="flex flex-wrap items-center gap-1.5 pt-1.5">
+            {showSettingsCta && (
+              <button
+                type="button"
+                onClick={handleOpenSettings}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-md border-0 px-2.5 py-1 text-[12px] font-medium"
+                style={{
+                  background: 'var(--gloss-accent)',
+                  color: '#ffffff',
+                }}
+              >
+                <SlidersHorizontal size={12} strokeWidth={1.8} />
+                <span>配置模型引擎</span>
+              </button>
+            )}
+            {onRetry && (
               <button
                 type="button"
                 onClick={onRetry}
@@ -47,8 +84,8 @@ export const ErrorBanner: React.FC<ErrorBannerProps> = ({ message, hint, onRetry
                 <RotateCcw size={12} strokeWidth={1.8} />
                 <span>重试</span>
               </button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </div>
     </div>

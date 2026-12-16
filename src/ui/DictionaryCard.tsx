@@ -12,6 +12,7 @@ interface DictionaryCardProps {
   onToggleSave: () => void;
   onLookupWord: (word: string) => void;
   onSwitchToPassage: () => void;
+  engineLabel?: string | null;
   elapsedMs?: number | null;
   fromCache?: boolean;
 }
@@ -25,6 +26,7 @@ export const DictionaryCard: React.FC<DictionaryCardProps> = ({
   onToggleSave,
   onLookupWord,
   onSwitchToPassage,
+  engineLabel,
   elapsedMs,
   fromCache,
 }) => {
@@ -229,14 +231,14 @@ export const DictionaryCard: React.FC<DictionaryCardProps> = ({
         >
           按整句译文查看
         </button>
-        <span className="gloss-mono text-[11px]">
+        <span className="gloss-mono truncate text-[11px]">
           {streaming
-            ? 'Gemini Nano 推理中…'
+            ? `${engineLabel || 'AI'} 推理中…`
             : fromCache
               ? `本地缓存 · ${elapsedMs ?? 1}ms`
               : elapsedMs
-                ? `Gemini Nano · ${(elapsedMs / 1000).toFixed(2)}s`
-                : 'Gemini Nano 本地模型'}
+                ? `${engineLabel || 'AI'} · ${(elapsedMs / 1000).toFixed(2)}s`
+                : engineLabel || 'Gloss AI'}
         </span>
       </div>
     </div>

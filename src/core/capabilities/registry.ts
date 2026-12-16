@@ -1,3 +1,9 @@
+import { ProviderRequestError } from '../ai/openai-client';
+import {
+  resolveActiveProvider,
+  streamWithProvider,
+  type ActiveProviderResolution,
+} from '../ai/provider-router';
 import { chromeAIRuntime, LocalAIError } from '../ai/runtime';
 import {
   buildDictionarySystemPrompt,
@@ -19,11 +25,12 @@ import type {
   PortServerEvent,
   ResolvedDirection,
   StreamEngineTag,
+  UserSettings,
 } from '../types';
 
 /**
  * Extensible Capability Descriptor.
- * Adding a new Chrome Built-in AI capability (e.g. Rewriter, Proofreader, Writer, Explain)
+ * Adding a new AI capability (e.g. Rewriter, Proofreader, Writer, Explain)
  * only requires defining one descriptor + executor here and registering it in CAPABILITY_REGISTRY.
  */
 export interface CapabilityDescriptor {
@@ -32,7 +39,6 @@ export interface CapabilityDescriptor {
   shortLabel: string;
   contextMenuTitle: string;
   description: string;
-  primaryEngine: 'LanguageModel' | 'Summarizer';
   showInModeTabs: boolean;
 }
 
@@ -42,8 +48,7 @@ export const CAPABILITY_REGISTRY: Record<CapabilityId, CapabilityDescriptor> = {
     label: '翻译 / 查词',
     shortLabel: '译文',
     contextMenuTitle: '翻译 / 查词 "%s"',
-    description: '本地 Gemini Nano 中英地道互译，自动识别单词切换词典态',
-    primaryEngine: 'LanguageModel',
+    description: '中英地道互译，自动识别单词切换精排版词典态',
     showInModeTabs: true,
   },
   dictionary: {
@@ -52,16 +57,14 @@ export const CAPABILITY_REGISTRY: Record<CapabilityId, CapabilityDescriptor> = {
     shortLabel: '查词',
     contextMenuTitle: '精查词义 "%s"',
     description: '结合上下文原句，输出音标、词性释义、双语例句与近义词',
-    primaryEngine: 'LanguageModel',
-    showInModeTabs: false, // Seamlessly merged with 'translate' in the UI segmented control
+    showInModeTabs: false,
   },
   summarize: {
     id: 'summarize',
     label: '提炼摘要',
     shortLabel: '摘要',
     contextMenuTitle: '提炼要点 / 摘要',
-    description: '优先调用 Chrome Built-in Summarizer API，自动降级 Gemini Nano',
-    primaryEngine: 'Summarizer',
+    description: '提炼文章或段落核心要点、TL;DR 或精炼标题',
     showInModeTabs: true,
   },
   outline: {
@@ -70,7 +73,6 @@ export const CAPABILITY_REGISTRY: Record<CapabilityId, CapabilityDescriptor> = {
     shortLabel: '大纲',
     contextMenuTitle: '提取结构大纲 (Outline)',
     description: '梳理长文或段落的逻辑层次，输出结构化 Markdown 大纲',
-    primaryEngine: 'LanguageModel',
     showInModeTabs: true,
   },
 };
@@ -83,6 +85,7 @@ export const MODE_TAB_CAPABILITIES: CapabilityDescriptor[] = [
 
 /**
  * Unified capability execution pipeline shared by Popup, Webpage Popover, and Side Panel.
+ * Supports OpenAI-Compatible BYOK, Local Ollama / LM Studio, and Chrome Built-in AI seamlessly.
  */
 export async function executeCapability(
   request: ExecutionRequest,
@@ -102,12 +105,14 @@ export async function executeCapability(
     return;
   }
 
+  const { settings, resolved } = await resolveActiveProvider(request.providerOverride);
   const resolvedCapability = resolveCapability(request.capability, cleanText);
   const resolvedDirection: ResolvedDirection = detectDirection(cleanText, request.direction);
-  const tone = request.tone ?? 'natural';
-  const summaryStyle = request.summaryStyle ?? 'key-points';
+  const tone = request.tone ?? settings.defaultTone ?? 'natural';
+  const summaryStyle = request.summaryStyle ?? settings.defaultSummaryStyle ?? 'key-points';
 
   const cacheKey = buildCacheKey({
+    engine: resolved.cacheScope,
     cap: resolvedCapability,
     dir:
       resolvedCapability === 'translate' || resolvedCapability === 'dictionary'
@@ -128,6 +133,7 @@ export async function executeCapability(
         resolvedCapability,
         resolvedDirection: cached.resolvedDirection ?? resolvedDirection,
         engine: 'local-cache',
+        engineLabel: `本地缓存 · ${resolved.engineLabel}`,
         fromCache: true,
       });
       emit({
@@ -138,6 +144,7 @@ export async function executeCapability(
         text: cached.text,
         dictionary: cached.dictionary,
         engine: 'local-cache',
+        engineLabel: `本地缓存 · ${resolved.engineLabel}`,
         elapsedMs: Math.max(1, Math.round(performance.now() - startedAt)),
         fromCache: true,
       });
@@ -148,6 +155,8 @@ export async function executeCapability(
   try {
     if (resolvedCapability === 'dictionary') {
       await runDictionaryCapability({
+        settings,
+        resolved,
         request,
         cleanText,
         resolvedDirection,
@@ -161,6 +170,8 @@ export async function executeCapability(
 
     if (resolvedCapability === 'translate') {
       await runTranslateCapability({
+        settings,
+        resolved,
         request,
         cleanText,
         resolvedDirection,
@@ -175,6 +186,8 @@ export async function executeCapability(
 
     if (resolvedCapability === 'summarize') {
       await runSummarizeCapability({
+        settings,
+        resolved,
         request,
         cleanText,
         resolvedDirection,
@@ -188,15 +201,27 @@ export async function executeCapability(
     }
 
     await runOutlineCapability({
+      settings,
+      resolved,
       request,
       cleanText,
-      resolvedDirection,
       cacheKey,
       startedAt,
       signal,
       emit,
     });
   } catch (err) {
+    if (err instanceof ProviderRequestError) {
+      if (err.code === 'ABORTED') return;
+      emit({
+        type: 'error',
+        requestId: request.requestId,
+        code: err.code,
+        message: err.message,
+        hint: err.hint,
+      });
+      return;
+    }
     if (err instanceof LocalAIError) {
       if (err.code === 'ABORTED') return;
       emit({
@@ -213,12 +238,14 @@ export async function executeCapability(
       type: 'error',
       requestId: request.requestId,
       code: 'RUNTIME_ERROR',
-      message: `本地推理出现异常：${message}`,
+      message: `模型推理出现异常：${message}`,
     });
   }
 }
 
 async function runTranslateCapability(args: {
+  settings: UserSettings;
+  resolved: ActiveProviderResolution;
   request: ExecutionRequest;
   cleanText: string;
   resolvedDirection: ResolvedDirection;
@@ -228,23 +255,38 @@ async function runTranslateCapability(args: {
   signal: AbortSignal;
   emit: (event: PortServerEvent) => void;
 }): Promise<void> {
-  const { request, cleanText, resolvedDirection, tone, cacheKey, startedAt, signal, emit } = args;
+  const { settings, resolved, request, cleanText, resolvedDirection, tone, cacheKey, startedAt, signal, emit } = args;
 
+  let active = resolved;
   emit({
     type: 'started',
     requestId: request.requestId,
     resolvedCapability: 'translate',
     resolvedDirection,
-    engine: 'gemini-nano',
+    engine: active.engineTag,
+    engineLabel: active.engineLabel,
   });
 
-  const finalText = await chromeAIRuntime.streamPrompt({
+  const result = await streamWithProvider({
+    settings,
+    provider: active.provider,
     profileKey: `translate:${resolvedDirection}:${tone}`,
     systemPrompt: buildTranslateSystemPrompt(resolvedDirection, tone),
     userPrompt: buildTranslateUserPrompt(cleanText, resolvedDirection, request.contextSentence),
     temperature: tone === 'technical' ? 0.15 : 0.25,
     topK: 3,
     signal,
+    onEngineSwitch: (next) => {
+      active = next;
+      emit({
+        type: 'started',
+        requestId: request.requestId,
+        resolvedCapability: 'translate',
+        resolvedDirection,
+        engine: next.engineTag,
+        engineLabel: next.engineLabel,
+      });
+    },
     onChunk: (fullText) => {
       emit({
         type: 'chunk',
@@ -259,7 +301,7 @@ async function runTranslateCapability(args: {
     key: cacheKey,
     capability: 'translate',
     resolvedDirection,
-    text: finalText,
+    text: result.text,
     updatedAt: Date.now(),
   });
 
@@ -268,13 +310,16 @@ async function runTranslateCapability(args: {
     requestId: request.requestId,
     resolvedCapability: 'translate',
     resolvedDirection,
-    text: finalText,
-    engine: 'gemini-nano',
+    text: result.text,
+    engine: result.resolved.engineTag,
+    engineLabel: result.resolved.engineLabel,
     elapsedMs: Math.round(performance.now() - startedAt),
   });
 }
 
 async function runDictionaryCapability(args: {
+  settings: UserSettings;
+  resolved: ActiveProviderResolution;
   request: ExecutionRequest;
   cleanText: string;
   resolvedDirection: ResolvedDirection;
@@ -283,24 +328,40 @@ async function runDictionaryCapability(args: {
   signal: AbortSignal;
   emit: (event: PortServerEvent) => void;
 }): Promise<void> {
-  const { request, cleanText, resolvedDirection, cacheKey, startedAt, signal, emit } = args;
+  const { settings, resolved, request, cleanText, resolvedDirection, cacheKey, startedAt, signal, emit } = args;
 
+  let active = resolved;
   emit({
     type: 'started',
     requestId: request.requestId,
     resolvedCapability: 'dictionary',
     resolvedDirection,
-    engine: 'gemini-nano',
+    engine: active.engineTag,
+    engineLabel: active.engineLabel,
   });
 
-  const finalRaw = await chromeAIRuntime.streamPrompt({
+  const result = await streamWithProvider({
+    settings,
+    provider: active.provider,
     profileKey: `dictionary:${resolvedDirection}`,
     systemPrompt: buildDictionarySystemPrompt(resolvedDirection),
     userPrompt: buildDictionaryUserPrompt(cleanText, request.contextSentence),
     temperature: 0.2,
     topK: 3,
+    jsonMode: true,
     responseConstraint: DICTIONARY_JSON_SCHEMA,
     signal,
+    onEngineSwitch: (next) => {
+      active = next;
+      emit({
+        type: 'started',
+        requestId: request.requestId,
+        resolvedCapability: 'dictionary',
+        resolvedDirection,
+        engine: next.engineTag,
+        engineLabel: next.engineLabel,
+      });
+    },
     onChunk: (fullText) => {
       emit({
         type: 'chunk',
@@ -312,13 +373,13 @@ async function runDictionaryCapability(args: {
     },
   });
 
-  const dictionary: DictionaryEntry | undefined = parseDictionaryJson(finalRaw, cleanText);
+  const dictionary: DictionaryEntry | undefined = parseDictionaryJson(result.text, cleanText);
 
   await setCachedResult({
     key: cacheKey,
     capability: 'dictionary',
     resolvedDirection,
-    text: finalRaw,
+    text: result.text,
     dictionary,
     updatedAt: Date.now(),
   });
@@ -328,14 +389,17 @@ async function runDictionaryCapability(args: {
     requestId: request.requestId,
     resolvedCapability: 'dictionary',
     resolvedDirection,
-    text: finalRaw,
+    text: result.text,
     dictionary,
-    engine: 'gemini-nano',
+    engine: result.resolved.engineTag,
+    engineLabel: result.resolved.engineLabel,
     elapsedMs: Math.round(performance.now() - startedAt),
   });
 }
 
 async function runSummarizeCapability(args: {
+  settings: UserSettings;
+  resolved: ActiveProviderResolution;
   request: ExecutionRequest;
   cleanText: string;
   resolvedDirection: ResolvedDirection;
@@ -345,30 +409,43 @@ async function runSummarizeCapability(args: {
   signal: AbortSignal;
   emit: (event: PortServerEvent) => void;
 }): Promise<void> {
-  const { request, cleanText, resolvedDirection, summaryStyle, cacheKey, startedAt, signal, emit } =
-    args;
+  const {
+    settings,
+    resolved,
+    request,
+    cleanText,
+    resolvedDirection,
+    summaryStyle,
+    cacheKey,
+    startedAt,
+    signal,
+    emit,
+  } = args;
 
-  // Prefer native Chrome Summarizer API for English content when available;
-  // for Chinese content (or when Summarizer API isn't enabled), route to Gemini Nano Prompt API
-  // so Chinese users receive crisp Chinese summaries without language drift.
   const isSourceChinese = resolvedDirection === 'zh-to-en';
-  let engine: StreamEngineTag = 'gemini-nano';
+  let engineTag: StreamEngineTag = resolved.engineTag;
+  let engineLabel = resolved.engineLabel;
   let finalText: string | null = null;
 
-  if (!isSourceChinese) {
+  // When Chrome Nano is the active provider and text is English, try Chrome's native Summarizer API first
+  if (resolved.provider === 'chrome-nano' && !isSourceChinese) {
+    let startedNative = false;
     finalText = await chromeAIRuntime.tryNativeSummarizeStreaming({
       text: cleanText,
       style: summaryStyle,
       context: request.pageTitle ? `Page title: ${request.pageTitle}` : undefined,
       signal,
       onChunk: (fullText) => {
-        if (engine !== 'chrome-summarizer') {
-          engine = 'chrome-summarizer';
+        if (!startedNative) {
+          startedNative = true;
+          engineTag = 'chrome-summarizer';
+          engineLabel = 'Chrome Summarizer';
           emit({
             type: 'started',
             requestId: request.requestId,
             resolvedCapability: 'summarize',
-            engine: 'chrome-summarizer',
+            engine: engineTag,
+            engineLabel,
           });
         }
         emit({
@@ -382,24 +459,36 @@ async function runSummarizeCapability(args: {
   }
 
   if (finalText === null) {
-    engine = 'gemini-nano';
     emit({
       type: 'started',
       requestId: request.requestId,
       resolvedCapability: 'summarize',
-      engine: 'gemini-nano',
+      engine: resolved.engineTag,
+      engineLabel: resolved.engineLabel,
     });
 
-    const outputLang = isSourceChinese ? 'zh' : 'zh';
-    finalText = await chromeAIRuntime.streamPrompt({
-      profileKey: `summarize:${summaryStyle}:${outputLang}`,
-      systemPrompt: buildSummarizeFallbackSystemPrompt(summaryStyle, outputLang),
+    const result = await streamWithProvider({
+      settings,
+      provider: resolved.provider,
+      profileKey: `summarize:${summaryStyle}:zh`,
+      systemPrompt: buildSummarizeFallbackSystemPrompt(summaryStyle, 'zh'),
       userPrompt: request.pageTitle
         ? `Title: ${request.pageTitle}\n\nContent:\n${cleanText}`
         : cleanText,
       temperature: 0.25,
       topK: 3,
       signal,
+      onEngineSwitch: (next) => {
+        engineTag = next.engineTag;
+        engineLabel = next.engineLabel;
+        emit({
+          type: 'started',
+          requestId: request.requestId,
+          resolvedCapability: 'summarize',
+          engine: next.engineTag,
+          engineLabel: next.engineLabel,
+        });
+      },
       onChunk: (fullText) => {
         emit({
           type: 'chunk',
@@ -409,6 +498,9 @@ async function runSummarizeCapability(args: {
         });
       },
     });
+    finalText = result.text;
+    engineTag = result.resolved.engineTag;
+    engineLabel = result.resolved.engineLabel;
   }
 
   await setCachedResult({
@@ -423,30 +515,35 @@ async function runSummarizeCapability(args: {
     requestId: request.requestId,
     resolvedCapability: 'summarize',
     text: finalText,
-    engine,
+    engine: engineTag,
+    engineLabel,
     elapsedMs: Math.round(performance.now() - startedAt),
   });
 }
 
 async function runOutlineCapability(args: {
+  settings: UserSettings;
+  resolved: ActiveProviderResolution;
   request: ExecutionRequest;
   cleanText: string;
-  resolvedDirection: ResolvedDirection;
   cacheKey: string;
   startedAt: number;
   signal: AbortSignal;
   emit: (event: PortServerEvent) => void;
 }): Promise<void> {
-  const { request, cleanText, cacheKey, startedAt, signal, emit } = args;
+  const { settings, resolved, request, cleanText, cacheKey, startedAt, signal, emit } = args;
 
   emit({
     type: 'started',
     requestId: request.requestId,
     resolvedCapability: 'outline',
-    engine: 'gemini-nano',
+    engine: resolved.engineTag,
+    engineLabel: resolved.engineLabel,
   });
 
-  const finalText = await chromeAIRuntime.streamPrompt({
+  const result = await streamWithProvider({
+    settings,
+    provider: resolved.provider,
     profileKey: 'outline:zh',
     systemPrompt: buildOutlineSystemPrompt('zh'),
     userPrompt: request.pageTitle
@@ -455,6 +552,15 @@ async function runOutlineCapability(args: {
     temperature: 0.2,
     topK: 3,
     signal,
+    onEngineSwitch: (next) => {
+      emit({
+        type: 'started',
+        requestId: request.requestId,
+        resolvedCapability: 'outline',
+        engine: next.engineTag,
+        engineLabel: next.engineLabel,
+      });
+    },
     onChunk: (fullText) => {
       emit({
         type: 'chunk',
@@ -468,7 +574,7 @@ async function runOutlineCapability(args: {
   await setCachedResult({
     key: cacheKey,
     capability: 'outline',
-    text: finalText,
+    text: result.text,
     updatedAt: Date.now(),
   });
 
@@ -476,8 +582,9 @@ async function runOutlineCapability(args: {
     type: 'done',
     requestId: request.requestId,
     resolvedCapability: 'outline',
-    text: finalText,
-    engine: 'gemini-nano',
+    text: result.text,
+    engine: result.resolved.engineTag,
+    engineLabel: result.resolved.engineLabel,
     elapsedMs: Math.round(performance.now() - startedAt),
   });
 }

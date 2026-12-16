@@ -18,6 +18,7 @@ interface ResultSurfaceProps {
   onToggleSave: () => void;
   onLookupWord: (word: string) => void;
   onSwitchToPassage: () => void;
+  onOpenSettings?: () => void;
 }
 
 export const ResultSurface: React.FC<ResultSurfaceProps> = ({
@@ -33,15 +34,18 @@ export const ResultSurface: React.FC<ResultSurfaceProps> = ({
   onToggleSave,
   onLookupWord,
   onSwitchToPassage,
+  onOpenSettings,
 }) => {
   if (state.status === 'idle') return null;
 
   if (state.status === 'error' && state.error) {
     return (
       <ErrorBanner
+        code={state.error.code}
         message={state.error.message}
         hint={state.error.hint}
         onRetry={onRetry}
+        onOpenSettings={onOpenSettings}
       />
     );
   }
@@ -59,6 +63,7 @@ export const ResultSurface: React.FC<ResultSurfaceProps> = ({
         onToggleSave={onToggleSave}
         onLookupWord={onLookupWord}
         onSwitchToPassage={onSwitchToPassage}
+        engineLabel={state.engineLabel}
         elapsedMs={state.elapsedMs}
         fromCache={state.fromCache}
       />
@@ -73,6 +78,7 @@ export const ResultSurface: React.FC<ResultSurfaceProps> = ({
       tone={tone}
       summaryStyle={summaryStyle}
       engine={state.engine}
+      engineLabel={state.engineLabel}
       elapsedMs={state.elapsedMs}
       fromCache={state.fromCache}
       isSaved={isSaved}
